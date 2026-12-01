@@ -1,4 +1,4 @@
-const CACHE = "budget-planner-v19";
+const CACHE = "budget-planner-v20";
 const ASSETS = [
   "./",
   "./index.html",

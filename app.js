@@ -228,11 +228,24 @@
     }, 2800);
   }
 
-  function setTab(tab) {
+  function setTab(tab, opts) {
+    if (!tab || !TAB_ORDER.includes(tab)) return;
+    if (tabAnimating) return;
+    if (tab === state.activeTab) {
+      if (navOpen) {
+        navOpen = false;
+        renderAll();
+      }
+      return;
+    }
+    saveTabScroll(state.activeTab);
+    const from = state.activeTab;
     state.activeTab = tab;
     navOpen = false;
     markDirty();
-    renderAll();
+    const animate = !(opts && opts.animate === false);
+    renderAll({ animateFrom: animate ? from : null });
+    applyTabScroll(tab);
   }
 
   function selectMonth(key) {
@@ -251,7 +264,35 @@
   // Re-rendering replaces the whole page, which resets every scroll position.
   // Remember where each scroller was and put it back, unless the tab changed.
   let lastRenderedTab = null;
+  const APP_VERSION = 20;
+  const TAB_ORDER = ["budget", "goals", "loans"];
+  const tabScroll = Object.create(null);
+  let tabAnimating = false;
+  let pendingRenderAll = null;
+  let forceSwipeTeardown = null;
   const SCROLLERS = [".main", ".sidebar", ".goals-sidebar", ".loan-sidebar"];
+
+  function mainScroller(root) {
+    if (root && root.matches && root.matches(".main")) return root;
+    if (root && root.querySelector) {
+      const el = root.querySelector(".main");
+      if (el) return el;
+    }
+    const live = document.querySelector(".tab-swipe-pane:not(.is-next) .main") || document.querySelector("#app > .shell > .main") || document.querySelector(".shell .main");
+    return live || document.querySelector(".main");
+  }
+
+  function saveTabScroll(id, root) {
+    if (!id || !TAB_ORDER.includes(id)) return;
+    const node = mainScroller(root);
+    if (node) tabScroll[id] = node.scrollTop;
+  }
+
+  function applyTabScroll(id, root) {
+    const node = mainScroller(root);
+    if (!node) return;
+    node.scrollTop = tabScroll[id] || 0;
+  }
 
   function captureScroll() {
     const se = document.scrollingElement || document.documentElement;
@@ -260,6 +301,10 @@
       const el = document.querySelector(sel);
       if (el) saved.els[sel] = el.scrollTop;
     });
+    if (lastRenderedTab && TAB_ORDER.includes(lastRenderedTab)) {
+      const main = mainScroller();
+      if (main) tabScroll[lastRenderedTab] = main.scrollTop;
+    }
     return saved;
   }
 
@@ -289,7 +334,28 @@
     }
   }
 
-  function renderAll() {
+  function renderShell(tabId) {
+    const tab = tabId || state.activeTab;
+    return [
+      '<div class="shell">',
+      tab === "budget" ? renderSidebar() : "",
+      tab === "goals" ? renderGoalsSidebar() : "",
+      tab === "loans" ? renderLoanSidebar() : "",
+      '<main class="main">',
+      '<div class="main-inner">',
+      tab === "budget" ? renderBudget() : "",
+      tab === "goals" ? renderGoals() : "",
+      tab === "loans" ? renderLoans() : "",
+      "</div></main></div>",
+    ].join("");
+  }
+
+  function renderAll(opts) {
+    if (tabAnimating) {
+      pendingRenderAll = opts || {};
+      return;
+    }
+    if (typeof forceSwipeTeardown === "function") forceSwipeTeardown();
     const savedScroll = captureScroll();
     applyTheme();
     const isMac = window.budgetAPI && window.budgetAPI.platform === "darwin";
@@ -298,19 +364,11 @@
     document.body.classList.toggle("nav-open", navOpen);
 
     const app = document.getElementById("app");
+    app.dataset.version = String(APP_VERSION);
     app.innerHTML = [
       renderTitlebar(),
       renderPhoneHeader(),
-      '<div class="shell">',
-      state.activeTab === "budget" ? renderSidebar() : "",
-      state.activeTab === "goals" ? renderGoalsSidebar() : "",
-      state.activeTab === "loans" ? renderLoanSidebar() : "",
-      '<main class="main">',
-      '<div class="main-inner">',
-      state.activeTab === "budget" ? renderBudget() : "",
-      state.activeTab === "goals" ? renderGoals() : "",
-      state.activeTab === "loans" ? renderLoans() : "",
-      "</div></main></div>",
+      renderShell(state.activeTab),
       renderPhoneTabBar(),
       modal ? renderModal() : "",
       authOpen ? renderAuthModal() : "",
@@ -318,10 +376,19 @@
       monthPickerOpen ? renderMonthPicker() : "",
       navOpen ? '<div class="nav-backdrop" data-action="close-nav"></div>' : "",
     ].join("");
-    restoreScroll(savedScroll);
+    if (savedScroll && savedScroll.tab === state.activeTab) restoreScroll(savedScroll);
+    else applyTabScroll(state.activeTab);
     lastRenderedTab = state.activeTab;
     fitSidebarNumbers();
     decorateAmountInputs();
+    if (isPhone()) {
+      const bar = document.querySelector(".ws-tabbar");
+      const ind = bar && bar.querySelector(".ws-tab-indicator");
+      const idx = TAB_ORDER.indexOf(state.activeTab);
+      const fromId = opts && opts.animateFrom;
+      const from = fromId && TAB_ORDER.includes(fromId) ? TAB_ORDER.indexOf(fromId) : null;
+      if (ind && idx >= 0) placeIndicatorAtIndex(ind, bar, idx, from);
+    }
     const modalInput = document.getElementById("modal-input");
     if (modalInput) {
       focusInPlace(modalInput, { select: true });
@@ -446,7 +513,8 @@
       { id: "loans", label: "Loans", icon: WS_ICON_LOANS },
     ];
     return [
-      '<nav class="ws-tabbar" aria-label="Sections">',
+      '<nav class="ws-tabbar" aria-label="Sections" data-testid="tab-bar">',
+      '<span class="ws-tab-indicator" aria-hidden="true" data-testid="tab-indicator"></span>',
       tabs
         .map(
           (tab) =>
@@ -2531,6 +2599,531 @@
     applyingRemote = false;
   }
 
+
+  const TAB_SWIPE_SNAP_MS = 220;
+  const TAB_SNAP_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+  const TAB_SWIPE_EDGE = 28;
+  const TAB_SWIPE_LOCK = 10;
+  const TAB_SWIPE_COMMIT = 56;
+
+  function reduceMotion() {
+    return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function cubicBezierEase(x1, y1, x2, y2) {
+    const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+    const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+    const sampleX = (t) => ((ax * t + bx) * t + cx) * t;
+    const sampleY = (t) => ((ay * t + by) * t + cy) * t;
+    const sampleDX = (t) => (3 * ax * t + 2 * bx) * t + cx;
+    const solveT = (x) => {
+      let t = x;
+      for (let i = 0; i < 8; i++) {
+        const z = sampleX(t) - x;
+        const d = sampleDX(t);
+        if (Math.abs(z) < 1e-6 || Math.abs(d) < 1e-6) return t;
+        t -= z / d;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+      }
+      let lo = 0, hi = 1;
+      t = x;
+      for (let i = 0; i < 12; i++) {
+        const sx = sampleX(t);
+        if (Math.abs(sx - x) < 1e-6) return t;
+        if (sx < x) lo = t; else hi = t;
+        t = (lo + hi) / 2;
+      }
+      return t;
+    };
+    return (x) => sampleY(solveT(Math.max(0, Math.min(1, x))));
+  }
+  const swipeEase = cubicBezierEase(0.22, 1, 0.36, 1);
+
+  function snapPx(v) {
+    const dpr = window.devicePixelRatio || 1;
+    return Math.round(v * dpr) / dpr;
+  }
+
+  /* Geometry is relative to the indicator's untransformed left edge, so a
+     translate3d(x,0,0) lines the pill up with a tab button. Cached once per
+     gesture — never read getBoundingClientRect in the drag rAF. */
+  function cacheTabSlots(bar) {
+    bar = bar || document.querySelector(".ws-tabbar");
+    if (!bar) return null;
+    const ind = bar.querySelector(".ws-tab-indicator");
+    const barRect = bar.getBoundingClientRect();
+    const leftStyle = ind ? parseFloat(getComputedStyle(ind).left) || 0 : 6;
+    const origin = barRect.left + bar.clientLeft + leftStyle;
+    const baseW = (ind && ind.offsetWidth) || 0;
+    const slots = Array.from(bar.querySelectorAll(".ws-tab")).map((btn) => {
+      const r = btn.getBoundingClientRect();
+      return { x: r.left - origin, w: r.width };
+    });
+    return { origin, baseW: baseW || (slots[0] && slots[0].w) || 1, slots };
+  }
+
+  function setIndicatorX(ind, x, sx, animate) {
+    if (!ind) return;
+    ind.style.transition = animate
+      ? ("transform " + TAB_SWIPE_SNAP_MS + "ms " + TAB_SNAP_EASE)
+      : "none";
+    ind.style.transformOrigin = "left center";
+    ind.style.transform = "translate3d(" + snapPx(x) + "px,0,0) scaleX(" + (sx == null ? 1 : sx) + ")";
+  }
+
+  function placeIndicatorAtIndex(ind, bar, idx, animateFrom) {
+    const geo = cacheTabSlots(bar);
+    if (!ind || !geo || idx < 0 || !geo.slots[idx]) return;
+    const dest = geo.slots[idx];
+    if (!(dest.w > 1) || !(geo.baseW > 1)) {
+      setIndicatorX(ind, 0, 1, false);
+      return;
+    }
+    const sx = dest.w / (geo.baseW || dest.w || 1);
+    const from = (animateFrom != null && animateFrom !== idx) ? geo.slots[animateFrom] : null;
+    if (from && !reduceMotion()) {
+      setIndicatorX(ind, from.x, from.w / (geo.baseW || from.w || 1), false);
+      void ind.offsetWidth;
+      setIndicatorX(ind, dest.x, sx, true);
+    } else {
+      setIndicatorX(ind, dest.x, sx, false);
+    }
+  }
+
+  function tabSwipeAllowed() {
+    if (!isPhone()) return false;
+    if (tabAnimating) return false;
+    if (modal || authOpen || iconPicker || monthPickerOpen || navOpen) return false;
+    if (pointerDrag) return false;
+    if (document.body.classList.contains("is-row-dragging")) return false;
+    if (!TAB_ORDER.includes(state.activeTab)) return false;
+    return true;
+  }
+
+  function tabSwipeIgnoreTarget(el) {
+    if (!el || !el.closest) return true;
+    if (el.closest(".drag-handle, .ws-tabbar, .titlebar")) return true;
+    if (el.closest(".modal-backdrop, .modal, .icon-picker-layer, .icon-picker, .nav-backdrop, .sidebar")) return true;
+    if (el.closest("input[type=range], .slider, [data-drag-handle]")) return true;
+    const focused = document.activeElement;
+    if (focused && focused.matches && focused.matches("input, textarea, select")) {
+      if (el === focused || (el.closest && el.closest("input, textarea, select") === focused)) return true;
+    }
+    let n = el;
+    const root = document.querySelector(".shell") || document.getElementById("app");
+    while (n && n !== root && n !== document.body) {
+      const style = window.getComputedStyle(n);
+      const ox = style.overflowX;
+      if ((ox === "auto" || ox === "scroll") && n.scrollWidth > n.clientWidth + 4) return true;
+      n = n.parentElement;
+    }
+    return false;
+  }
+
+  function neighbourTab(dir) {
+    const idx = TAB_ORDER.indexOf(state.activeTab);
+    if (idx < 0) return null;
+    const next = idx + dir;
+    if (next < 0 || next >= TAB_ORDER.length) return null;
+    return TAB_ORDER[next];
+  }
+
+  function paintTabView(tabId) {
+    const wrap = document.createElement("div");
+    wrap.innerHTML = renderShell(tabId);
+    const pane = wrap.firstElementChild;
+    if (!pane) return null;
+    pane.classList.add("tab-swipe-pane", "is-next");
+    pane.setAttribute("data-tab-preview", tabId);
+    pane.setAttribute("aria-hidden", "true");
+    return pane;
+  }
+
+  function syncPhoneTabBar(opts) {
+    const bar = document.querySelector(".ws-tabbar");
+    if (!bar) return;
+    bar.querySelectorAll(".ws-tab").forEach((btn) => {
+      const on = btn.getAttribute("data-tab") === state.activeTab;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    if (opts && opts.leaveIndicator) return;
+    const ind = bar.querySelector(".ws-tab-indicator");
+    const idx = TAB_ORDER.indexOf(state.activeTab);
+    if (ind && idx >= 0) placeIndicatorAtIndex(ind, bar, idx, opts && opts.animateFrom);
+  }
+
+  function refreshPhoneHeader() {
+    const header = document.querySelector(".ws-header");
+    if (!header) return;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = renderPhoneHeader();
+    const next = tmp.firstElementChild;
+    if (next) header.replaceWith(next);
+  }
+
+  function bindTabSwipe() {
+    const app = document.getElementById("app");
+    if (!app || app.dataset.tabSwipe) return;
+    app.dataset.tabSwipe = "1";
+    let startX = 0, startY = 0, startLeft = 0;
+    let tracking = false, decided = false, horizontal = false;
+    let dx = 0, pointerId = null, swallowClick = false;
+    let width = 390, pendingX = 0, raf = 0;
+    let viewport = null, track = null, preview = null, attachedDir = 0;
+    let liveShell = null, indicator = null, startIndex = 0, snapping = false;
+    let tabSlots = null, tabBaseW = 1;
+    const warm = Object.create(null);
+
+    app.addEventListener("click", (e) => {
+      if (!swallowClick) return;
+      swallowClick = false;
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
+
+    const cancelRaf = () => {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    };
+
+    const followIndicator = (pageX) => {
+      if (!indicator || !tabSlots || !tabSlots.length) return;
+      const dir = attachedDir || (pageX < 0 ? 1 : pageX > 0 ? -1 : 0);
+      const destIndex = (dir && neighbourTab(dir)) ? startIndex + dir : startIndex;
+      const t = (destIndex === startIndex)
+        ? 0
+        : Math.max(0, Math.min(1, (-pageX * dir) / Math.max(1, width)));
+      const a = tabSlots[startIndex] || tabSlots[0];
+      const b = tabSlots[destIndex] || a;
+      const x = a.x + (b.x - a.x) * t;
+      const w = a.w + (b.w - a.w) * t;
+      setIndicatorX(indicator, x, w / (tabBaseW || w || 1), false);
+    };
+
+    const applyFrame = () => {
+      raf = 0;
+      if (!track) return;
+      const x = pendingX;
+      track.style.transform = "translate3d(" + x + "px,0,0)";
+      followIndicator(x);
+    };
+
+    const queueFrame = (x) => {
+      pendingX = x;
+      if (!raf) raf = requestAnimationFrame(applyFrame);
+    };
+
+    const clearWarm = (keep) => {
+      Object.keys(warm).forEach((k) => {
+        if (warm[k] && warm[k] !== keep) warm[k].remove();
+        delete warm[k];
+      });
+    };
+
+    const restoreIndicator = () => {
+      const bar = document.querySelector(".ws-tabbar");
+      if (bar) bar.classList.remove("swiping");
+      const ind = indicator || (bar && bar.querySelector(".ws-tab-indicator"));
+      const idx = TAB_ORDER.indexOf(state.activeTab);
+      if (ind) ind.style.willChange = "";
+      if (ind && idx >= 0) placeIndicatorAtIndex(ind, bar, idx, null);
+      indicator = null;
+      tabSlots = null;
+    };
+
+    const teardownStage = (promotePreview) => {
+      cancelRaf();
+      const shell = liveShell || document.querySelector(".tab-swipe-pane:not(.is-next)") || document.querySelector("#app > .shell");
+      const vp = viewport || (shell && shell.closest && shell.closest(".tab-swipe-viewport"));
+      if (!vp) {
+        viewport = null; track = null; preview = null; attachedDir = 0; liveShell = null;
+        return;
+      }
+      const parent = vp.parentElement;
+      if (promotePreview && preview) {
+        const y = applyMainY(preview, null);
+        if (shell && shell !== preview) {
+          shell.classList.remove("tab-swipe-pane");
+          shell.removeAttribute("data-tab-preview");
+        }
+        preview.classList.remove("tab-swipe-pane", "is-next");
+        preview.removeAttribute("aria-hidden");
+        preview.removeAttribute("data-tab-preview");
+        preview.style.transform = "";
+        preview.style.willChange = "";
+        preview.style.transition = "";
+        if (parent) parent.insertBefore(preview, vp);
+        applyMainY(preview, y);
+        liveShell = preview;
+      } else if (shell && parent) {
+        const y = applyMainY(shell, null);
+        shell.classList.remove("tab-swipe-pane");
+        shell.style.transform = "";
+        shell.style.willChange = "";
+        shell.style.transition = "";
+        parent.insertBefore(shell, vp);
+        applyMainY(shell, y);
+        liveShell = shell;
+      }
+      vp.remove();
+      viewport = null; track = null; preview = null; attachedDir = 0;
+    };
+
+    function applyMainY(root, y) {
+      const main = root && root.querySelector && root.querySelector(".main");
+      if (!main) return 0;
+      if (y == null) return main.scrollTop;
+      main.scrollTop = y;
+      return y;
+    }
+
+    const ensureStage = () => {
+      const shell = document.querySelector("#app > .shell") || document.querySelector(".tab-swipe-pane:not(.is-next)") || document.querySelector(".shell");
+      if (!shell) return null;
+      if (viewport && track && viewport.isConnected) return viewport;
+      const y = applyMainY(shell, null);
+      const parent = shell.parentElement;
+      viewport = document.createElement("div");
+      viewport.className = "tab-swipe-viewport";
+      track = document.createElement("div");
+      track.className = "tab-swipe-track dragging";
+      parent.insertBefore(viewport, shell);
+      viewport.appendChild(track);
+      track.appendChild(shell);
+      shell.classList.add("tab-swipe-pane");
+      applyMainY(shell, y);
+      liveShell = shell;
+      track.style.transform = "translate3d(0,0,0)";
+      track.style.willChange = "transform";
+      return viewport;
+    };
+
+    const warmup = (dir) => {
+      const id = neighbourTab(dir);
+      if (!id || warm[id]) return;
+      const pane = paintTabView(id);
+      if (pane) warm[id] = pane;
+    };
+
+    const attachNeighbour = (dir) => {
+      if (!dir || dir === attachedDir) return;
+      if (preview && preview.parentElement) preview.remove();
+      preview = null;
+      attachedDir = 0;
+      const next = neighbourTab(dir);
+      if (!next || !track) return;
+      let pane = warm[next];
+      if (pane) delete warm[next];
+      else pane = paintTabView(next);
+      if (!pane) return;
+      pane.style.transform = "translate3d(" + (dir * 100) + "%,0,0)";
+      track.appendChild(pane);
+      applyTabScroll(next, pane);
+      preview = pane;
+      attachedDir = dir;
+    };
+
+    const snapTo = (targetX, then) => {
+      snapping = true;
+      tabAnimating = true;
+      cancelRaf();
+      const startPageX = pendingX;
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(failSafe);
+        snapping = false;
+        pendingX = targetX;
+        if (track) {
+          track.style.transition = "none";
+          track.style.transform = "translate3d(" + targetX + "px,0,0)";
+        }
+        followIndicator(targetX);
+        if (typeof then === "function") then();
+      };
+      let failSafe = 0;
+      if (!track) { snapping = false; tabAnimating = false; if (typeof then === "function") then(); return; }
+      if (reduceMotion()) {
+        finish();
+        return;
+      }
+      failSafe = setTimeout(finish, TAB_SWIPE_SNAP_MS + 80);
+      const t0 = performance.now();
+      const step = (now) => {
+        if (finished) return;
+        const u = Math.min(1, (now - t0) / TAB_SWIPE_SNAP_MS);
+        const e = swipeEase(u);
+        const x = startPageX + (targetX - startPageX) * e;
+        pendingX = x;
+        if (track) {
+          track.style.transition = "none";
+          track.style.transform = "translate3d(" + x + "px,0,0)";
+        }
+        followIndicator(x);
+        if (u < 1) raf = requestAnimationFrame(step);
+        else finish();
+      };
+      raf = requestAnimationFrame(step);
+    };
+
+    const flushPendingRender = () => {
+      if (!pendingRenderAll) return;
+      const opts = pendingRenderAll;
+      pendingRenderAll = null;
+      renderAll(opts);
+    };
+
+    const commitSwipe = (next) => {
+      snapTo(-attachedDir * width, () => {
+        teardownStage(true);
+        state.activeTab = next;
+        lastRenderedTab = next;
+        navOpen = false;
+        markDirty();
+        refreshPhoneHeader();
+        const bar = document.querySelector(".ws-tabbar");
+        if (bar) bar.classList.remove("swiping");
+        syncPhoneTabBar({ leaveIndicator: true });
+        indicator = null;
+        tabSlots = null;
+        applyTabScroll(next);
+        tabAnimating = false;
+        flushPendingRender();
+      });
+    };
+
+    forceSwipeTeardown = () => {
+      if (!viewport) return;
+      cancelRaf();
+      tracking = false;
+      decided = false;
+      horizontal = false;
+      snapping = false;
+      tabAnimating = false;
+      clearWarm();
+      teardownStage(false);
+      restoreIndicator();
+    };
+
+    app.addEventListener("pointerdown", (e) => {
+      tracking = false;
+      decided = false;
+      horizontal = false;
+      dx = 0;
+      pointerId = null;
+      if (e.button && e.button !== 0) return;
+      if (!tabSwipeAllowed()) return;
+      if (tabAnimating || snapping) return;
+      const rect = app.getBoundingClientRect();
+      startLeft = e.clientX - rect.left;
+      if (startLeft < TAB_SWIPE_EDGE) return;
+      if (tabSwipeIgnoreTarget(e.target)) return;
+      startX = e.clientX;
+      startY = e.clientY;
+      width = rect.width || 390;
+      tracking = true;
+      saveTabScroll(state.activeTab);
+      const geo = cacheTabSlots(document.querySelector(".ws-tabbar"));
+      if (geo) { tabSlots = geo.slots; tabBaseW = geo.baseW; }
+      requestAnimationFrame(() => {
+        if (!tracking) return;
+        warmup(1);
+        warmup(-1);
+      });
+    }, true);
+
+    app.addEventListener("pointermove", (e) => {
+      if (!tracking) return;
+      const x = e.clientX - startX;
+      const y = e.clientY - startY;
+      if (!decided) {
+        if (Math.abs(x) < TAB_SWIPE_LOCK && Math.abs(y) < TAB_SWIPE_LOCK) return;
+        decided = true;
+        horizontal = Math.abs(x) > Math.abs(y) * 1.2 && Math.abs(x) >= TAB_SWIPE_LOCK;
+        if (!horizontal) { tracking = false; clearWarm(); return; }
+        if (!tabSwipeAllowed() || tabAnimating || snapping) { tracking = false; horizontal = false; clearWarm(); return; }
+        pointerId = e.pointerId;
+        try { app.setPointerCapture(e.pointerId); } catch (err) {}
+        startIndex = TAB_ORDER.indexOf(state.activeTab);
+        const bar = document.querySelector(".ws-tabbar");
+        if (bar) bar.classList.add("swiping");
+        indicator = bar && bar.querySelector(".ws-tab-indicator");
+        if (indicator) {
+          indicator.style.transition = "none";
+          indicator.style.willChange = "transform";
+        }
+        if (!tabSlots || !tabSlots.length) {
+          const geo = cacheTabSlots(bar);
+          if (geo) { tabSlots = geo.slots; tabBaseW = geo.baseW; }
+        }
+        const focused = document.activeElement;
+        if (focused && focused.matches && focused.matches("input, textarea, select")) {
+          try { focused.blur(); } catch (err) {}
+        }
+        ensureStage();
+        attachNeighbour(x < 0 ? 1 : -1);
+      }
+      if (!horizontal) return;
+      dx = x;
+      const dir = dx < 0 ? 1 : (dx > 0 ? -1 : 0);
+      if (dir) attachNeighbour(dir);
+      const hasNext = !!neighbourTab(dir);
+      queueFrame(hasNext ? dx : dx * 0.25);
+      e.preventDefault();
+    }, { passive: false });
+
+    const end = () => {
+      if (!tracking && !decided) return;
+      const wasHorizontal = horizontal && decided;
+      tracking = false;
+      decided = false;
+      horizontal = false;
+      if (pointerId != null) {
+        try { app.releasePointerCapture(pointerId); } catch (err) {}
+        pointerId = null;
+      }
+      clearWarm(preview);
+      if (!wasHorizontal) {
+        if (viewport) teardownStage(false);
+        restoreIndicator();
+        return;
+      }
+      swallowClick = true;
+      setTimeout(() => { swallowClick = false; }, 200);
+      const dir = dx < 0 ? 1 : -1;
+      const next = neighbourTab(dir);
+      if (next && Math.abs(dx) > TAB_SWIPE_COMMIT) {
+        ensureStage();
+        attachNeighbour(dir);
+        commitSwipe(next);
+      } else {
+        snapTo(0, () => {
+          teardownStage(false);
+          restoreIndicator();
+          tabAnimating = false;
+          flushPendingRender();
+        });
+      }
+      dx = 0;
+    };
+    app.addEventListener("pointerup", end);
+    app.addEventListener("pointercancel", end);
+
+    window.addEventListener("resize", () => {
+      if (!isPhone()) {
+        if (typeof forceSwipeTeardown === "function") forceSwipeTeardown();
+        return;
+      }
+      const bar = document.querySelector(".ws-tabbar");
+      const ind = bar && bar.querySelector(".ws-tab-indicator");
+      const idx = TAB_ORDER.indexOf(state.activeTab);
+      if (ind && idx >= 0 && !tabAnimating) placeIndicatorAtIndex(ind, bar, idx, null);
+    });
+  }
+
+
   function onClick(event) {
     if (event.target.id === "modal-backdrop") {
       closeModal();
@@ -3020,6 +3613,7 @@
     document.addEventListener("pointermove", onHandlePointerMove, { passive: false });
     document.addEventListener("pointerup", onHandlePointerUp);
     document.addEventListener("pointercancel", onHandlePointerCancel);
+    bindTabSwipe();
     document.addEventListener("keydown", onKey);
     const flushIfHidden = () => {
       if (saveStatus === "unsaved" || saveTimer || syncTimer) flushPersistence();
@@ -3056,6 +3650,8 @@
     if (!raw || opened.migrated || opened.created || created || roundedOnLoad || stampedOnLoad) await saveNow();
     window.__budgetReady = true;
     window.__setTab = setTab;
+    window.__appVersion = APP_VERSION;
+    window.__tabScroll = tabScroll;
     window.__flushSave = flushPersistence;
     // Test hook: apply a cloud copy exactly like a realtime sync update would.
     window.__simulateRemote = (cloudStore, cloudUpdatedAt) => {

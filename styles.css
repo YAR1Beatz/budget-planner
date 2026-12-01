@@ -1928,11 +1928,67 @@ body.is-row-dragging .main {
     border-radius: 24px;
     box-shadow: var(--ws-shadow-strong);
     z-index: 20;
+    position: relative;
+    isolation: isolate;
     transform: none;
     filter: none;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     will-change: auto;
+  }
+  .ws-tab-indicator {
+    position: absolute;
+    top: 6px;
+    bottom: 6px;
+    left: 6px;
+    width: 90px;
+    border-radius: 18px;
+    background: var(--ws-tab-active-bg);
+    box-shadow: none;
+    transform: translate3d(0, 0, 0);
+    transform-origin: left center;
+    transition: none;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .ws-tabbar.swiping .ws-tab-indicator { will-change: transform; }
+  .tab-swipe-viewport {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    position: relative;
+    overflow: hidden;
+  }
+  .tab-swipe-track {
+    position: absolute;
+    inset: 0;
+    transform: translate3d(0, 0, 0);
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+  }
+  .tab-swipe-track.dragging { will-change: transform; isolation: isolate; }
+  .tab-swipe-pane {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+  }
+  .tab-swipe-pane .main {
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+  .tab-swipe-pane.is-next { pointer-events: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .tab-swipe-track, .ws-tab-indicator { transition: none !important; }
   }
   .ws-tab {
     appearance: none;
@@ -1953,12 +2009,14 @@ body.is-row-dragging .main {
     line-height: 14px;
     cursor: pointer;
     font-family: inherit;
+    position: relative;
+    z-index: 1;
     transform: none;
     filter: none;
   }
   .ws-tab.is-active {
     color: var(--ws-tab-on);
-    background: var(--ws-tab-active-bg);
+    background: transparent;
   }
   .ws-tab svg { display: block; }
 
