@@ -264,7 +264,7 @@
   // Re-rendering replaces the whole page, which resets every scroll position.
   // Remember where each scroller was and put it back, unless the tab changed.
   let lastRenderedTab = null;
-  const APP_VERSION = 20;
+  const APP_VERSION = 21;
   const TAB_ORDER = ["budget", "goals", "loans"];
   const tabScroll = Object.create(null);
   let tabAnimating = false;
@@ -1092,6 +1092,7 @@
 
   let tipIndex = 0;
   let editingCards = new Set();
+  let openExpenseIds = new Set();
 
   function plural(n, word) {
     return `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -1169,6 +1170,7 @@
     let count = 0;
     if (remaining < 0) {
       const biggest = (month.expenses || [])
+        .filter((r) => Calc.isExpenseCounted(r))
         .map((r) => ({ name: r.name, v: Calc.parseAmount(r.amount) }))
         .sort((a, b) => b.v - a.v)[0];
       body = `You're <strong>${escapeHtml(money(Math.abs(remaining)))}</strong> short this month.${
@@ -1310,11 +1312,64 @@
     ].join("");
   }
 
+  function paidCheckSvg(on) {
+    if (on) {
+      return '<svg class="paid-check-icon" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M7.8 12.4l2.7 2.7 5.8-6.2" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    }
+    return '<svg class="paid-check-icon" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.25" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>';
+  }
+
+  function renderPaidSummary(rows) {
+    const summary = Calc.paidExpenseSummary(rows);
+    if (!summary.paid) return "";
+    const label = summary.paid === 1 ? "1 of " + summary.total + " paid" : summary.paid + " of " + summary.total + " paid";
+    return `<p class="paid-summary">${escapeHtml(label)} · ${escapeHtml(money(summary.amount))}</p>`;
+  }
+
+  function renderExpenseRow(row, index, title) {
+    const paid = Calc.isExpensePaid(row);
+    const counted = Calc.isExpenseCounted(row);
+    const open = openExpenseIds.has(String(row.id));
+    const name = row.name || title;
+    const wrapClass = [
+      "entry-wrap",
+      paid ? "is-paid" : "",
+      counted ? "" : "is-off",
+      open ? "is-open" : "",
+    ].filter(Boolean).join(" ");
+    return [
+      `<div class="${wrapClass}" data-expense-wrap="${row.id}">`,
+      `  <div class="entry-row" data-id="${row.id}" data-kind="expense">`,
+      `    <span class="drag-handle" draggable="true" data-kind="expense" data-id="${row.id}" title="Drag to move" role="button" aria-label="Move ${escapeHtml(name)}" tabindex="0">⋮⋮</span>`,
+      `    <button type="button" class="paid-check${paid ? " is-on" : ""}" data-action="toggle-paid" data-kind="expense" data-id="${row.id}" aria-pressed="${paid ? "true" : "false"}" aria-label="${paid ? "Mark " + escapeHtml(name) + " as not paid" : "Mark " + escapeHtml(name) + " as paid"}" title="${paid ? "Paid" : "Mark as paid"}">${paidCheckSvg(paid)}</button>`,
+      `    <button type="button" class="ws-emoji" data-action="pick-icon" data-kind="expense" data-id="${row.id}" aria-label="Change icon for ${escapeHtml(name)}">${rowIcon(row, "expense")}</button>`,
+      `    <textarea class="input name-input" data-field="name" data-kind="expense" data-id="${row.id}" rows="2" aria-label="${escapeHtml(title)} ${index + 1} name">${escapeHtml(
+        row.name
+      )}</textarea>`,
+      `    <input class="input amt-input" data-field="amount" data-kind="expense" data-id="${row.id}" value="${escapeHtml(
+        row.amount
+      )}" inputmode="numeric" aria-label="${escapeHtml(title)} ${index + 1} amount in ${state.currency}" />`,
+      `    <button type="button" class="entry-more" data-action="toggle-expense-tools" data-id="${row.id}" aria-expanded="${open ? "true" : "false"}" aria-label="Show count options for ${escapeHtml(name)}" title="Count in this month"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`,
+      `    <button class="btn-icon" type="button" data-action="remove-row" data-kind="expense" data-id="${row.id}" aria-label="Remove ${escapeHtml(name)}">×</button>`,
+      "  </div>",
+      '  <div class="entry-tools">',
+      paid ? '    <span class="paid-flag">Paid</span>' : "",
+      '    <span class="entry-tools-label">Count in this month</span>',
+      `    <button type="button" class="loan-toggle" role="switch" aria-checked="${counted ? "true" : "false"}" data-action="toggle-counted" data-kind="expense" data-id="${row.id}" title="Include in this month's expenses" aria-label="Count ${escapeHtml(name)} in this month's expenses"><span class="loan-toggle-knob" aria-hidden="true"></span></button>`,
+      "  </div>",
+      "</div>",
+    ].join("");
+  }
+
   function entryCard(title, kind, rows, addLabel, hint) {
+    const isExpense = kind === "expense";
     return [
       `<section class="card">`,
       '  <div class="section-head">',
-      `    <h2 class="card-title">${escapeHtml(title)}</h2>`,
+      '    <div class="section-head-text">',
+      `      <h2 class="card-title">${escapeHtml(title)}</h2>`,
+      isExpense ? renderPaidSummary(rows) : "",
+      "    </div>",
       `    <button class="btn btn-primary btn-small" type="button" data-action="add-row" data-kind="${kind}">${escapeHtml(
         addLabel
       )}</button>`,
@@ -1323,6 +1378,7 @@
       '  <div class="row-list">',
       rows
         .map((row, index) => {
+          if (isExpense) return renderExpenseRow(row, index, title);
           return [
             `<div class="entry-row" data-id="${row.id}" data-kind="${kind}">`,
             `  <span class="drag-handle" draggable="true" data-kind="${kind}" data-id="${row.id}" title="Drag to move" role="button" aria-label="Move ${escapeHtml(row.name || title)}" tabindex="0">⋮⋮</span>`,
@@ -1347,9 +1403,11 @@
             return [
               `<div class="entry-row entry-row-auto${included ? "" : " is-off"}">`,
               "  <span></span>",
+              '  <span class="entry-spacer-check" aria-hidden="true"></span>',
               '  <span class="ws-emoji" aria-hidden="true">🏦</span>',
               '  <span class="input loan-auto-name">Loans (monthly payoff)</span>',
               `  <input class="input amt-input" value="${escapeHtml(String(loanMonthlyTotal()))}" readonly inputmode="numeric" aria-label="Loans monthly payoff amount" />`,
+              '  <span class="entry-spacer-more" aria-hidden="true"></span>',
               `  <button type="button" class="loan-toggle" role="switch" aria-checked="${
                 included ? "true" : "false"
               }" data-action="toggle-loan-payoff" title="Include in this month's expenses" aria-label="Include loan payoff in this month's expenses"><span class="loan-toggle-knob" aria-hidden="true"></span></button>`,
@@ -2704,6 +2762,7 @@
   function tabSwipeIgnoreTarget(el) {
     if (!el || !el.closest) return true;
     if (el.closest(".drag-handle, .ws-tabbar, .titlebar")) return true;
+    if (el.closest(".paid-check, .entry-more, .entry-tools, .loan-toggle")) return true;
     if (el.closest(".modal-backdrop, .modal, .icon-picker-layer, .icon-picker, .nav-backdrop, .sidebar")) return true;
     if (el.closest("input[type=range], .slider, [data-drag-handle]")) return true;
     const focused = document.activeElement;
@@ -3217,6 +3276,34 @@
       case "copy-last":
         copyLast();
         break;
+      case "toggle-paid": {
+        const row = monthRows("expense").find((r) => String(r.id) === String(target.dataset.id));
+        if (!row) break;
+        if (row.paid === true) delete row.paid;
+        else row.paid = true;
+        touchCurrentMonth();
+        markDirty();
+        renderAll();
+        break;
+      }
+      case "toggle-counted": {
+        const row = monthRows("expense").find((r) => String(r.id) === String(target.dataset.id));
+        if (!row) break;
+        if (row.counted === false) delete row.counted;
+        else row.counted = false;
+        openExpenseIds.add(String(row.id));
+        touchCurrentMonth();
+        markDirty();
+        renderAll();
+        break;
+      }
+      case "toggle-expense-tools": {
+        const id = String(target.dataset.id);
+        if (openExpenseIds.has(id)) openExpenseIds.delete(id);
+        else openExpenseIds.add(id);
+        renderAll();
+        break;
+      }
       case "toggle-loan-payoff": {
         const month = currentMonth();
         if (Calc.isLoanPayoffIncluded(month)) month.includeLoanPayoff = false;

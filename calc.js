@@ -242,8 +242,29 @@
       };
       const icon = sanitizeIcon(row && row.icon);
       if (icon) entry.icon = icon;
+      applyEntryFlags(entry, row);
       return entry;
     });
+  }
+
+  /** Paid and counted are per-row, per-month. Default: unpaid, counted. */
+  function isExpensePaid(row) {
+    return !!(row && row.paid === true);
+  }
+
+  function isExpenseCounted(row) {
+    return !row || row.counted !== false;
+  }
+
+  function applyEntryFlags(entry, row, opts) {
+    if (!entry) return entry;
+    if (row && row.paid === true && !(opts && opts.dropPaid)) entry.paid = true;
+    if (row && row.counted === false) entry.counted = false;
+    return entry;
+  }
+
+  function countedExpenseRows(rows) {
+    return (rows || []).filter(isExpenseCounted);
   }
 
   function nextIdFrom(items, extra) {
@@ -258,7 +279,7 @@
   }
 
   function expenseBars(expenses, currency) {
-    return (expenses || [])
+    return countedExpenseRows(expenses)
       .map((row) => ({
         label: (row && row.name) || "Unnamed expense",
         value: parseAmount(row && row.amount),
@@ -632,7 +653,17 @@
   }
 
   function monthExpenseTotal(month, loans) {
-    return roundMoney(sumAmounts(month && month.expenses) + includedLoanPayoff(month, loans));
+    return roundMoney(sumAmounts(countedExpenseRows(month && month.expenses)) + includedLoanPayoff(month, loans));
+  }
+
+  function paidExpenseSummary(rows) {
+    const list = rows || [];
+    const paid = list.filter(isExpensePaid);
+    return {
+      total: list.length,
+      paid: paid.length,
+      amount: sumAmounts(paid),
+    };
   }
 
   return {
@@ -677,5 +708,10 @@
     isLoanPayoffIncluded,
     includedLoanPayoff,
     monthExpenseTotal,
+    isExpensePaid,
+    isExpenseCounted,
+    applyEntryFlags,
+    countedExpenseRows,
+    paidExpenseSummary,
   };
 });

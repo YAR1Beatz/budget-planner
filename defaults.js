@@ -114,6 +114,7 @@
       };
       const icon = Calc.sanitizeIcon(row && row.icon);
       if (icon) entry.icon = icon;
+      Calc.applyEntryFlags(entry, row);
       return entry;
     });
   }
@@ -281,6 +282,8 @@
         const entry = { id: nextId, name: row.name, amount: String(row.amount ?? "0") };
         const icon = Calc.sanitizeIcon(row && row.icon);
         if (icon) entry.icon = icon;
+        // Paid stays with the source month; not-counted is a planning choice and is copied.
+        Calc.applyEntryFlags(entry, row, { dropPaid: true });
         nextId += 1;
         return entry;
       });
