@@ -264,7 +264,7 @@
   // Re-rendering replaces the whole page, which resets every scroll position.
   // Remember where each scroller was and put it back, unless the tab changed.
   let lastRenderedTab = null;
-  const APP_VERSION = 21;
+  const APP_VERSION = 22;
   const TAB_ORDER = ["budget", "goals", "loans"];
   const tabScroll = Object.create(null);
   let tabAnimating = false;
@@ -1603,7 +1603,10 @@
       '    <div class="form-actions"><button class="btn btn-primary" type="button" data-action="add-loan">Add loan</button></div>',
       "  </div>",
       "</section>",
-      '<div class="stack">',
+      loans.length
+        ? `<h2 class="loans-heading"><span>Your loans</span><span class="loans-count">${loans.length}</span></h2>`
+        : "",
+      '<div class="stack loan-stack">',
       loans.length ? loans.map(renderLoanCard).join("") : '<p class="empty">No loans yet. Add one above to track payoff progress.</p>',
       "</div>",
     ].join("");
