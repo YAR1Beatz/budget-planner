@@ -264,7 +264,7 @@
   // Re-rendering replaces the whole page, which resets every scroll position.
   // Remember where each scroller was and put it back, unless the tab changed.
   let lastRenderedTab = null;
-  const APP_VERSION = 22;
+  const APP_VERSION = 23;
   const TAB_ORDER = ["budget", "goals", "loans"];
   const tabScroll = Object.create(null);
   let tabAnimating = false;
@@ -900,6 +900,7 @@
       renderProfileSwitcher(),
       renderSidebarTools(),
       '  <div class="sidebar-footer">',
+      renderTipsSwitch(),
       renderThemeSelect("sidebar-theme"),
       renderSyncChip("sidebar"),
       "  </div>",
@@ -936,6 +937,7 @@
       renderSidebarTools({ copyLast: true }),
       '  <div class="sidebar-footer">',
       '    <button class="btn" type="button" data-action="add-month">Add next month</button>',
+      renderTipsSwitch(),
       renderThemeSelect("sidebar-theme"),
       renderSyncChip("sidebar"),
       "  </div>",
@@ -1132,6 +1134,30 @@
     return `Set aside ${amt} this month as a buffer for unexpected costs.`;
   }
 
+  /** Tips are shown unless the user hid them. Stored as showTips: false only, so older data stays unchanged. */
+  function tipsShown() {
+    return !state || state.showTips !== false;
+  }
+
+  function setTipsShown(on) {
+    if (!state) return;
+    if (on) delete state.showTips;
+    else state.showTips = false;
+    markDirty();
+    renderAll();
+    if (on) restartTipTimer();
+  }
+
+  function renderTipsSwitch() {
+    const on = tipsShown();
+    return [
+      '<div class="tips-setting">',
+      '  <span class="tips-setting-label" id="tips-setting-label">💡 Show tips</span>',
+      `  <button type="button" class="loan-toggle tips-toggle" role="switch" aria-checked="${on ? "true" : "false"}" data-action="toggle-tips" aria-labelledby="tips-setting-label" title="${on ? "Hide" : "Show"} the tip card on the Budget page"><span class="loan-toggle-knob" aria-hidden="true"></span></button>`,
+      "</div>",
+    ].join("");
+  }
+
   let tipTimer = null;
   const TIP_INTERVAL_MS = 8000;
 
@@ -1158,7 +1184,7 @@
     clearInterval(tipTimer);
     tipTimer = setInterval(() => {
       const box = document.querySelector(".tip-box");
-      if (!box || box.matches(":hover") || document.hidden) return;
+      if (!box || !tipsShown() || box.matches(":hover") || document.hidden) return;
       if (!box.querySelector('[data-action="next-tip"]')) return;
       tipIndex += 1;
       refreshTipBox("next");
@@ -1197,9 +1223,12 @@
       '  <div class="tip-badge" aria-hidden="true">💡</div>',
       '  <div class="tip-main">',
       '  <div class="tip-head"><span class="tip-title"><span class="tip-ico">💡 </span>Tip<span class="tip-this-month"> this month</span></span>',
+      '<span class="tip-head-right">',
       count > 1
         ? `<span class="tip-nav"><button class="tip-next" type="button" data-action="prev-tip" aria-label="Previous tip">‹ Back</button><span class="tip-count">${tipIndex + 1}/${count}</span><button class="tip-next" type="button" data-action="next-tip" aria-label="Next tip">Next ›</button></span>`
         : "",
+      '<button class="tip-hide" type="button" data-action="hide-tips" aria-label="Hide tips" title="Hide tips">✕</button>',
+      "</span>",
       "  </div>",
       `  <p class="tip-body">${body}</p>`,
       "  </div>",
@@ -1213,7 +1242,7 @@
     const shortfall = remaining < 0;
 
     return [
-      '<div class="page-head">',
+      `<div class="page-head${tipsShown() ? "" : " no-tips"}">`,
       "  <div>",
       `    <p class="page-kicker ws-greet">Hi ${escapeHtml(profileName())}</p>`,
       `    <h1 class="page-title">${escapeHtml(Calc.monthTitle(state.selectedMonth))}</h1>`,
@@ -1227,7 +1256,7 @@
           )}</button>`
         : "",
       "  </div>",
-      renderTipBox(remaining, month),
+      tipsShown() ? renderTipBox(remaining, month) : "",
       "  </div>",
       "</div>",
       renderRemainHero(incomeTotal, expenseTotal, remaining),
@@ -1724,6 +1753,7 @@
       nextPayoffCard(loans, false),
       renderSidebarTools(),
       '  <div class="sidebar-footer">',
+      renderTipsSwitch(),
       renderThemeSelect("sidebar-theme"),
       renderSyncChip("sidebar"),
       "  </div>",
@@ -3270,6 +3300,13 @@
         tipIndex = tipIndex > 0 ? tipIndex - 1 : 1e9;
         refreshTipBox("back");
         restartTipTimer();
+        break;
+      case "hide-tips":
+        setTipsShown(false);
+        showToast("Tips hidden. Turn them back on with Show tips in the menu.");
+        break;
+      case "toggle-tips":
+        setTipsShown(!tipsShown());
         break;
       case "next-tip":
         tipIndex += 1;
