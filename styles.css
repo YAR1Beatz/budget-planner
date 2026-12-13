@@ -4448,3 +4448,53 @@ html[data-theme="bright"] .debtfree-card.next-payoff-card::before { background: 
     background: color-mix(in srgb, var(--loan-accent) 18%, var(--ws-surface));
   }
 }
+
+/* ——— Hide tips (v23) ——— */
+.tip-head-right { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.tip-hide {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.tip-hide:hover, .tip-hide:focus-visible { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.tips-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.tips-setting .loan-toggle { justify-self: auto; }
+@media (max-width: 720px) {
+  .page-head.no-tips { display: none; }
+  .tip-hide {
+    width: 30px;
+    height: 30px;
+    margin: -6px -8px -6px 0;
+    font-size: 14px;
+    color: var(--ws-tip-title);
+    opacity: 0.75;
+  }
+  .tips-setting {
+    padding: 6px 4px;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ws-text);
+  }
+}
+.tips-toggle[aria-checked="false"] { background: color-mix(in srgb, var(--text-muted) 45%, transparent); }
+/* Tips hidden: keep the Remaining hero at the top of the Budget page (no tip column, no gap). */
+.main-inner:has(> .page-head.no-tips) > .ws-hero { order: 0; }

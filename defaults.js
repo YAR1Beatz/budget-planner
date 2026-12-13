@@ -222,6 +222,8 @@
       loans,
     };
     if (Object.keys(deletedMonths).length) out.deletedMonths = deletedMonths;
+    // Only stored when tips are hidden, so existing data stays byte-for-byte the same.
+    if (data.showTips === false) out.showTips = false;
     return out;
   }
 
